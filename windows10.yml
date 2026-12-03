@@ -1,22 +1,53 @@
 services:
   windows:
-    image: dockurr/windows:latest
+    image: pc-free/windows:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
     container_name: windows
-    restart: unless-stopped
+    restart: no
     privileged: true
+    stop_grace_period: 2m
 
     environment:
       VERSION: "10"
+      MANUAL: "Y"
       CPU_CORES: "4"
       RAM_SIZE: "8G"
-      DISK_SIZE: "24G"
+      DISK_SIZE: "64G"
+      DISK_FMT: ${DISK_FMT:-qcow2}
+      DISK_TYPE: ${DISK_TYPE:-blk}
+      BOOT_MODE: ${BOOT_MODE:-windows}
+      AUDIO: "Y"
+      LOSSY: "Y"
+      REMOVE: "N"
       USERNAME: "Zander"
       PASSWORD: "Zander"
+      ARGUMENTS: >-
+        -drive file=/storage/usb-uas-1.img,id=pcfreeusbdrive1,format=raw,if=none,cache=none,aio=native,discard=unmap,detect-zeroes=unmap
+        -device usb-storage,id=pcfreeusb1,drive=pcfreeusbdrive1,bus=xhci.0,serial=PCFREEUSB0001
+        -drive file=/storage/usb-uas-2.img,id=pcfreeusbdrive2,format=raw,if=none,cache=none,aio=native,discard=unmap,detect-zeroes=unmap
+        -device usb-storage,id=pcfreeusb2,drive=pcfreeusbdrive2,bus=xhci.0,serial=PCFREEUSB0002
+        -drive file=/storage/usb-uas-3.img,id=pcfreeusbdrive3,format=raw,if=none,cache=none,aio=native,discard=unmap,detect-zeroes=unmap
+        -device usb-storage,id=pcfreeusb3,drive=pcfreeusbdrive3,bus=xhci.0,serial=PCFREEUSB0003
     volumes:
-      - ./windows:/storage
+      - ${VM_STORAGE_DIR:-/workspaces/.pc-free-vm}:/storage
       - ./scripts:/oem
+      - ./scripts:/shared:ro
 
     ports:
-      - "8006:8006"
       - "5900:5900"
-      - "3389:3389"
+      - "3389:3389/tcp"
+      - "3389:3389/udp"
+
+  novnc:
+    image: nginx:alpine
+    container_name: pc-free-novnc-clipboard
+    restart: unless-stopped
+    depends_on:
+      - windows
+    ports:
+      - "8006:8006"
+    volumes:
+      - ./noVNC/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./noVNC/clipboard-sync.js:/usr/share/nginx/html/clipboard-sync.js:ro

@@ -251,13 +251,15 @@ Press Ctrl+C to exit log view.
 
 ### Complete Removal
 
-Remove container and all data volumes:
+Remove the VM container and its generated disk/state while retaining the
+downloaded installation media:
 
 ```bash
-docker-compose -f windows10.yml down -v
+./DeleteWindowsVM.sh
 ```
 
-**⚠️ Warning**: This deletes all Windows data permanently.
+Downloaded ISOs remain in the configured storage directory. Running
+`./CreateWindowsVM.sh` afterwards creates a fresh Windows installation.
 
 ---
 
@@ -288,15 +290,152 @@ environment:
 
 ### Enable RDP Access
 
-Add RDP port mapping for native Remote Desktop:
+RDP is exposed on TCP and UDP port 3389. Connect with a Remote Desktop client
+for automatic clipboard sharing. In noVNC, open **Settings**, enable
+**Clipboard sharing**, and allow clipboard access when your browser prompts;
+then Ctrl+C and Ctrl+V synchronize text between the host and guest. The setting
+is remembered in that browser profile. If browser clipboard permissions are
+unavailable, use the manual Clipboard panel:
+
+- **Host to Windows:** Copy text on the host, open the noVNC Clipboard panel,
+  paste into its text box, and select **Send**.
+- **Windows to host:** Copy text in Windows, open the panel, select the
+  received text, and copy it from the browser.
+
+The panel transfers text manually and remains available as a fallback.
+
+In a supported secure browser context, noVNC requests a screen wake lock while
+the viewer is visible and connected, and releases it when the tab is hidden or
+disconnected. This keeps the viewing device awake; it does not change Windows
+power settings.
+The noVNC WebSocket proxy also allows long idle periods without timing out.
+Frame presentation depends on the guest display mode and the browser/device
+refresh rate; the VNC connection does not enforce a fixed FPS.
+Lossy VNC compression is enabled to reduce display-update bandwidth, with a
+small image-quality tradeoff.
 
 ```yaml
 ports:
   - "8006:8006"    # Web interface (noVNC)
-  - "3389:3389"    # RDP protocol
+  - "3389:3389/tcp"
+  - "3389:3389/udp"
 ```
 
 Connect using RDP client: `localhost:3389`
+
+### Persist VM data and keep installation media
+
+The Compose file stores the VM disk, firmware state, and installation media in
+`/workspaces/.pc-free-vm` (mounted at `/storage`). This is outside the Git
+repository but on the persistent Codespaces workspace filesystem. The installer
+ISO is kept after setup. Recreating the VM container does not erase this
+directory. Set `VM_STORAGE_DIR` in `.env` to override the location.
+
+The primary VM disk defaults to dynamically allocated QCOW2. Existing raw
+`.img` disks remain supported. QCOW2 data compressed during offline conversion
+stays compressed; new guest writes are allocated sparsely but are not
+automatically compressed.
+
+Codespaces workspace capacity depends on the selected machine type. Check that
+the available persistent storage is large enough for the Windows disk and any
+USB disks before creating or running the VM; those sparse disk images grow as
+data is written.
+
+Windows Setup is configured for manual installation. The VM will not use an
+unattended answer file to choose or format the Windows disk; review the target
+disk and its partitions carefully in Windows Setup. Manual setup does not
+protect data if you choose to delete or format a partition. While setup is
+unfinished, restarting the VM preserves its existing disk and setup state.
+
+Run the creation script to apply the Compose settings and recreate the
+container without deleting VM data:
+
+```bash
+./CreateWindowsVM.sh
+```
+
+Choose `IDE` or `VIRTIO` when prompted, or specify it directly:
+
+```bash
+./CreateWindowsVM.sh IDE
+./CreateWindowsVM.sh VIRTIO
+```
+
+Choose `UEFI` or `BIOS` at the second prompt, or pass it as the second
+argument:
+
+```bash
+./CreateWindowsVM.sh VIRTIO UEFI
+./CreateWindowsVM.sh IDE BIOS
+```
+
+The disk type, firmware mode, and storage path are saved in the ignored local
+`.env` file and reused next time. Changing firmware requires deleting the
+existing VM disk first. BIOS mode uses a legacy MBR partition layout;
+UEFI mode uses the standard GPT layout.
+
+The VM also has three persistent 64 GB USB 3.0 SuperSpeed (5 Gbps) mass-storage
+drives using the standard USB storage protocol, not UAS. Their existing backing
+images (`usb-uas-1.img` through `usb-uas-3.img`) keep their legacy filenames so
+their data is preserved. The VM also has a VirtIO driver DVD
+(`drivers.iso`). The creation script creates missing drive images and
+downloads the VirtIO driver ISO into the configured storage directory.
+The Windows setup scripts configure the built-in UASPStor and USBSTOR drivers;
+these USB devices use USBSTOR, not UASPStor.
+The blank USB disks are not initialized automatically. To use them as volumes,
+initialize each in Windows Disk Management, choose GPT, then create a partition
+and format it as NTFS. Do not initialize a disk that contains data you need.
+The existing Windows installer DVD remains attached as well. In Windows
+PE, run `WinPE-Setup.cmd` from the `SETUP` volume. It loads the VirtIO storage
+drivers into WinPE and, when an offline Windows installation is present, uses
+DISM to add the drivers, copies the PC-Free setup scripts into it, and applies
+the machine and default-user registry settings from the install scripts. If
+using other installation media, keep `WinPE-Setup.cmd`, `SetupComplete.cmd`,
+`install.bat`, and `FirstLogin.bat` together on a writable USB drive.
+At Windows Setup, press **Shift+F10**, use `diskpart` then `list volume` to
+find the `SETUP` drive letter, exit DiskPart, and run
+`<drive>:\WinPE-Setup.cmd` (for example, `E:\WinPE-Setup.cmd`).
+`install.bat` also sets the Windows Boot Manager timeout to 20 seconds.
+`FirstLogin.bat` and WinPE set `CursorSuppression=0` for the user profile;
+verbose status and Explorer startup delay are already set by the install
+scripts.
+
+Delete the VM and its generated disk/state while retaining all ISO files:
+
+```bash
+./DeleteWindowsVM.sh
+```
+
+Confirm by typing `DELETE`; for non-interactive use, pass `--yes`. Then run
+`./CreateWindowsVM.sh` to create a fresh VM.
+
+The Windows image is built from the upstream `dockurr/windows` image with a
+small hook so `scripts/SetupComplete.cmd` runs during Windows SetupComplete.
+That hook calls the staged `install.bat` as SYSTEM, logs to
+`C:\OEM\SetupComplete.log`, and schedules `FirstLogin.bat` to run once at the
+first user logon. `FirstLogin.bat` is idempotent and applies per-user settings,
+including the visible taskbar search box. The first
+Windows specialize pass and first logon also retry
+`%SystemRoot%\Setup\Scripts\SetupComplete.cmd` if SetupComplete was skipped;
+the install script is idempotent, so these retries are safe. If the hook was
+not staged there, first logon records that in
+`%SystemRoot%\Temp\PC-Free-SetupComplete-missing.log`. The
+Windows 10 first-logon script also retries `FirstLogin.bat` after SetupComplete.
+The install and first-logon
+scripts keep UAC enabled with standard administrator prompts. If FirstLogin
+is not staged, first logon records that in
+`%SystemRoot%\Temp\PC-Free-FirstLogin-missing.log`.
+For manual Windows Setup, use this VM's generated installation media; the
+SetupComplete hook is staged on that media.
+If SetupComplete was skipped, run
+`%SystemRoot%\Setup\Scripts\SetupComplete.cmd` as an administrator to apply
+the same settings manually.
+
+The VIRTIO choice maps to the image's `blk` disk type. Audio streaming is
+enabled in the VM configuration; in noVNC, enable **Settings → Advanced →
+Audio** once for that browser profile. When returning to the visible VNC tab,
+the audio context resumes automatically if the browser suspended it. The
+viewer stores preferences in the browser.
 
 ### Adjust Performance Settings
 
